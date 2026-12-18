@@ -1,0 +1,219 @@
+---
+title: "week16_recap"
+author: "Daniel Trielli"
+date: "2023-12-05"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+# Turn off scientific notation
+options(scipen=999)
+```
+
+## Loading the packages
+
+Run the codeblock below to load the packages we will need for this recap
+
+```{r}
+library(tidyverse)
+library(lubridate)
+library(janitor)
+library(tigris)
+library(tidytext)
+library(tidycensus)
+library(corrr)
+```
+
+## Load Data
+
+[USAFacts compiled data on inspections on child care facilities throughout the country](https://usafacts.org/data-projects/childcare-inspections) - specifically, how many of those facilities are overdue for inspection. Let's take a look on the data they have on Maryland.
+
+First, here the data we need to load:
+
+```{r}
+childcare_inspections <- read_csv('data/childcare_inspections.csv')
+childcare_inspections$fips <- as.character(childcare_inspections$fips)
+```
+
+#### **Q1** The childcare data does not have the names of the counties. Join them with the md_counties data, that can be loaded in the block below. Then inspect the dataframe you created with this join and answer this: there are two columns with county names in the new dataframe. Which one is the best to be used? (hint: it has to do with homonyms)
+
+```{r}
+# This loads the county data
+md_counties <- counties() |>  filter(STATEFP == "24")
+
+
+```
+
+```{r}
+# Join the childcare data with the county data 
+
+childcare_county_data <- childcare_inspections |>
+  left_join(md_counties, join_by(fips == GEOID))
+glimpse(childcare_county_data)
+```
+
+##### A1: I think the "NAMELSAD" column is better utilized, because it distinguishes between Baltimore city and Baltimore county, which the "NAMES" column does not.
+
+------------------------------------------------------------------------
+
+#### **Q2** Create bar chart with the percentages of overdue childcare facility inspections per county to answer (You'll need to create a column for that calculation first). What is the county with the largest percentage of facilities with overdue inspections?
+
+```{r}
+# Calculate the percentage of overdue inspections per county
+overdue_per_county <- childcare_county_data |>
+ mutate(pct_overdue = (overdue/ total)*100)|>
+arrange(desc(pct_overdue))
+
+overdue_per_county |> select(NAMELSAD, pct_overdue)
+# Create the chart with ggplot
+
+ggplot(overdue_per_county) +
+geom_bar(aes(x=reorder(NAMELSAD, pct_overdue), weight = pct_overdue)) +
+  coord_flip() +
+  theme_dark()
+  labs(title = "Montgomery Co. has the most childcare facilities with overdue inspections in MD", x = "County", y = "Facilities overdue for inspection")
+
+
+```
+
+##### **A2: MoCo is leading by quite a bit!**
+
+------------------------------------------------------------------------
+
+#### **Q3** Next, we want to see if the number of child care facilities - with overdue inspections or otherwise - is appropriate for each county. So we're going to calculate the rate of children per facility per county. To do that, you'll first need Census data to get the population of children under 5 for each county. Which county has the biggest rate of children per facility (i.e. they could use more facilities)?
+
+```{r}
+# First, grab data from the ACS. The ACS variable for children age under 5 is B06001_002 We want 2022 data.
+
+census_api_key
+under_five <-  get_acs(geography = "county", variables = "B06001_002", state = "MD", year = 2022)
+
+```
+
+```{r}
+# Rename the column name 'estimate', which has our population data, with something more useful, like 'children_pop'
+under_five <- under_five|> rename(children_pop = estimate) |> select(GEOID, children_pop)
+
+```
+
+```{r}
+# Join the dataframes
+rate_of_children <- childcare_county_data |>
+  left_join(under_five, join_by(fips == GEOID))
+
+# Calculate the rates for children per facility
+
+rate_of_children <- rate_of_children |>
+  mutate(kids_per_facility = children_pop / total) |>
+  arrange(desc(kids_per_facility))
+
+rate_of_children |> select(NAMELSAD, children_pop, total, kids_per_facility)
+
+```
+
+##### **A3: Garrett County could probably use quite a few more facilities, their rates are by far the highest**
+
+------------------------------------------------------------------------
+
+#### **Q4** Make a map of the results for question 3. Are there any areas of the state that are more lacking in childcare facilities?
+
+```{r}
+map_data_facilities <- md_counties |>
+  left_join(rate_of_children |> select(fips, kids_per_facility), join_by(GEOID == fips))
+
+ggplot () +
+  geom_sf(data = map_data_facilities, aes(fill = kids_per_facility)) +
+  theme_classic () +
+  scale_fill_viridis_c(option = "magma") +
+  labs(title = "Garrett Co. has the highest rates of children/facility", fill = "kids under 5")
+```
+
+##### **A4**: Garrett co is of course still the most obviously in need of more facilities, but PG and Anne Arundel could use more too!
+
+------------------------------------------------------------------------
+
+#### **Q5** Now let's explore if we can find patterns in under-served areas, particularly when it comes to median income of the population. First, join the childcare data median income data from the Census. Then, create a scatterplot and perform a cor.test(), and answer: is there is any correlation between income and rate of children per facilities? What makes you conclude that?
+
+```{r}
+# Again, grab data from the ACS. The ACS variable for median income is B19013_001. We want 2022 data again.
+
+income_childcare_acs_data <- get_acs(geography = "county", variables = "B19013_001", state = "MD", year = 2022)
+```
+
+```{r}
+# Rename the column name 'estimate', which has our income data, with something more useful, like 'median_income'
+
+income_childcare_acs_data <- income_childcare_acs_data |>
+  rename(median_income = estimate) |>
+  select(GEOID, median_income)
+
+```
+
+```{r}
+# Join the dataframes
+joint_income_childcare <- rate_of_children |>
+  left_join(income_childcare_acs_data, join_by(fips == GEOID))
+```
+
+```{r}
+# Create a scatterplot with median income and rate of children per facility
+joint_income_childcare|>
+  ggplot(aes(x = median_income, y = kids_per_facility)) +
+  geom_point() +
+  theme_classic() +
+  labs(title = "Relatively small relationship between household income and rate of children/childcare facility")
+```
+
+```{r}
+# Create a correlation test.
+
+cor.test(joint_income_childcare$median_income, joint_income_childcare$kids_per_facility)
+```
+
+##### A5: No correlation of statistical significance as the p-value is higher than 0.05 by a lot
+
+------------------------------------------------------------------------
+
+#### **Q6** Finally, let's do some text analysis. We another dataset, with inspection reports from informal child care providers in the state. This dataset has an informative column of initial findings: a column that describes issues found in these providers, if any. Your goal is to create bigrams for this column and find common issues that are mentioned in these findings. And then answer: what kind of issues listed there you think are interesting? They don't have the most frequent.
+
+```{r}
+# Read the reports data
+reports <- read_csv('data/childcare-informal-provider-inspections.csv') |> clean_names()
+```
+
+```{r}
+# Create a stopword dictionary (feel free to include more words)
+
+unique_words <- reports |> select(initial_findings) |>
+  unnest_tokens(word, initial_findings) |>
+  anti_join(stop_words)
+
+stop_words <- stop_words |>
+  add_row(word = "compliant") |>
+  add_row(word = "standards") |>
+  add_row(word = "missing") |>
+  add_row(word = "needed") |>
+  add_row(word = "emergency") 
+```
+
+```{r}
+# Unnest tokens into bigrams, removing stop words and repasting bigrams, list bigrams
+
+reports |>
+  unnest_tokens(bigram, initial_findings, token = "ngrams", n = 2) |>
+  separate(bigram, c("word1", "word2"), sep = " ") |>
+  filter(!word1 %in% stop_words$word) |>
+  filter(!word2 %in% stop_words$word) |>
+  mutate(bigram = paste(word1, word2, sep=" ")) |>
+  group_by(bigram) |>
+  tally(sort=TRUE)
+
+stop_words |>
+  add_row(word = "items missing") |>
+  add_row(word = "proper functioning") |>
+  add_row(word = "did not") |>
+  add_row(word = "needed to")
+```
+
+##### A6: cleaning supplies, outlet coverings and smoke detectors were common issues! 
